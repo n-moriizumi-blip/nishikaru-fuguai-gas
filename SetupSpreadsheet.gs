@@ -498,7 +498,7 @@ function updateDefectItemMaster() {
   buildSkLedgerSheetV2_(ss, masters, dataLists, '社内不良管理台帳(製造工程)(SK)(仮)').hideSheet();
 
   SpreadsheetApp.flush();
-  Logger.log('不良項目マスタを更新しました(' + itemNames.length + '項目)。「不良〇月」12シートのM列プルダウンを更新、'
+  Logger.log('不良項目マスタを更新しました(' + itemNames.length + '項目)。「不良〇月」12シートのN列プルダウンを更新、'
     + '「不良集計」「不良集計(キズ原因)」「改善計画書台帳」4シートは作り直しました(データへの影響なし)。');
 }
 
