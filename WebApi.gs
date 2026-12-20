@@ -41,8 +41,11 @@ var PROGRESS_SHEET_NAME = '進捗状況照会';
 var ORG_MASTER_SS_ID = '1fffjE_bwrzswvRO62U0OHwvqrs5b_UuSV5IbudUMxec'; // 組織図マスタ
 var ORG_MASTER_SHEET_NAME = 'プルダウン用';
 
-// Google Identity Services(ログイン)用。品質保証課アプリ用に発行したクライアントID
-var OAUTH_CLIENT_ID = '800178947678-qdka8ic7v2c5bbeocgiqd8qqrheafq7e.apps.googleusercontent.com';
+// Google Identity Services(ログイン)用。2026-11-04、検査記録ポータルの左ナビから本アプリへ
+// 遷移する際のログイン手間を減らすため、検査記録ポータルと同じクライアントIDに統一した
+// (以前は品質保証課アプリ専用に別発行していた)。どちらも同じ生成元(https://n-moriizumi-blip.github.io)
+// から呼ばれるため、Google Cloud Console側の追加設定は不要
+var OAUTH_CLIENT_ID = '800178947678-t8c38lm8aqpjkgh1fli1s75vvhploue2.apps.googleusercontent.com';
 var ALLOWED_EMAIL_DOMAIN = 'nishikaru.co.jp';
 
 var DATA_START_ROW = 2;
