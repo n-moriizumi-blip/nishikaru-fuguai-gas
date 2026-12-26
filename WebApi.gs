@@ -243,7 +243,8 @@ function lookupByMfgNo_(mfgNo) {
     if (processOrder === 1 && !firstProcessRow) firstProcessRow = row;
 
     var completedQty = col.completedQty !== -1 ? row[col.completedQty] : '';
-    if (completedQty !== '' && completedQty !== null && processOrder !== null) {
+    // 2026-12-26: 完了数量0は「記載なし」とみなす(最後の検査工程が0でも加工数が0にならないように)
+    if (completedQty !== '' && completedQty !== null && Number(completedQty) > 0 && processOrder !== null) {
       if (!lastQtyRow || processOrder > Number(lastQtyRow[col.processOrder])) lastQtyRow = row;
     }
   }
