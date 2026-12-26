@@ -176,12 +176,21 @@ function lookupByMfgNo_(mfgNo) {
   mfgNo = (mfgNo || '').toString().trim();
   if (!mfgNo) return { found: false, error: '製造番号が空です' };
 
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'lookupMfg_v1_' + mfgNo;
+  var cached = cache.get(cacheKey);
+  if (cached) return JSON.parse(cached);
+
   var ss = SpreadsheetApp.openById(PROGRESS_SS_ID);
   var sheet = ss.getSheetByName(PROGRESS_SHEET_NAME);
   if (!sheet) return { found: false, error: '「' + PROGRESS_SHEET_NAME + '」シートが見つかりません' };
 
-  var data = sheet.getDataRange().getValues();
-  var header = data[0];
+  // 2026-12-26: 進捗状況照会が全履歴化で約8.4万行になり、シート全体の読み込みが約15秒かかって
+  // アプリ側の10秒タイムアウトを超えていた。製造番号列だけを`getValues`で読んでも約19秒かかるため、
+  // 検索をシート側に任せるTextFinder(実測0.2秒)で一致行を探し、その行だけを読む。
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
   var col = {
     mfgNo: header.indexOf('製造番号'),
     customer: header.indexOf('得意先名'),
@@ -198,13 +207,26 @@ function lookupByMfgNo_(mfgNo) {
     return { found: false, error: '想定した列(製造番号/得意先名/品番(図番))が見つかりません' };
   }
 
+  var hitRows = sheet.getRange(2, col.mfgNo + 1, lastRow - 1, 1)
+    .createTextFinder(mfgNo).matchCase(true).matchEntireCell(true).findAll()
+    .map(function (range) { return range.getRow(); })
+    .sort(function (a, b) { return a - b; });
+
+  var matchedRows = [];
+  var s = 0;
+  while (s < hitRows.length) {
+    var e = s;
+    while (e + 1 < hitRows.length && hitRows[e + 1] === hitRows[e] + 1) e++;
+    matchedRows = matchedRows.concat(sheet.getRange(hitRows[s], 1, e - s + 1, lastCol).getValues());
+    s = e + 1;
+  }
+
   var result = null;
   var firstProcessRow = null; // 工程順=1の行(機種名・設備№・加工者名の候補)
   var lastQtyRow = null;      // 完了数量が入っている中で工程順が一番大きい行(加工数の候補)
 
-  for (var i = 1; i < data.length; i++) {
-    var row = data[i];
-    if (row[col.mfgNo].toString().trim() !== mfgNo) continue;
+  for (var i = 0; i < matchedRows.length; i++) {
+    var row = matchedRows[i];
 
     if (!result) {
       result = {
@@ -237,6 +259,7 @@ function lookupByMfgNo_(mfgNo) {
     result.suryo = col.completedQty !== -1 ? lastQtyRow[col.completedQty] : '';
   }
 
+  cache.put(cacheKey, JSON.stringify(result), 180);
   return result;
 }
 
@@ -250,6 +273,82 @@ function debugRunLookupByMfgNo() {
   var mfgNo = 'H260800002';
   var result = lookupByMfgNo_(mfgNo);
   Logger.log(JSON.stringify(result, null, 2));
+}
+
+/**
+ * 【診断用・手動実行・2026-12-26】QR読み取り時の検索(`lookupByMfgNo_`)が実際に何秒かかっているかを測る
+ * (書き込みなし)。アプリ側は10秒でタイムアウトする仕様のため、これが10秒前後〜超過なら
+ * 「シート全体を毎回読んでいること」が失敗の原因と確定できる。続けて2回測り、1回目と2回目の差も見る。
+ */
+function debugTimeLookupByMfgNo() {
+  var mfgNo = 'H260800002';
+  var lines = [];
+  for (var n = 1; n <= 2; n++) {
+    var t0 = Date.now();
+    var result = lookupByMfgNo_(mfgNo);
+    lines.push(n + '回目: ' + ((Date.now() - t0) / 1000).toFixed(1) + '秒(found=' + result.found + ')');
+  }
+  var sheet = SpreadsheetApp.openById(PROGRESS_SS_ID).getSheetByName(PROGRESS_SHEET_NAME);
+  lines.push('シート規模: ' + sheet.getLastRow() + '行 × ' + sheet.getLastColumn() + '列');
+  Logger.log(lines.join('\n'));
+}
+
+/**
+ * 【診断用・手動実行・2026-12-26】`lookupByMfgNo_`の処理を段階ごとに分けて、それぞれ何秒かかるかを測る
+ * (書き込みなし)。「どの段階が遅いのか」を推測でなく実測で特定するためのもの。
+ */
+function debugTimeLookupPhases() {
+  var mfgNo = 'H260800003';
+  var lines = [];
+  var t = Date.now();
+  function lap(label) {
+    var now = Date.now();
+    lines.push(label + ': ' + ((now - t) / 1000).toFixed(2) + '秒');
+    t = now;
+  }
+  var ss = SpreadsheetApp.openById(PROGRESS_SS_ID);
+  lap('①openById');
+  var sheet = ss.getSheetByName(PROGRESS_SHEET_NAME);
+  lap('②getSheetByName');
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  lap('③getLastRow/getLastColumn(' + lastRow + '行×' + lastCol + '列)');
+  var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  lap('④見出し行の読み取り');
+  var mfgCol = header.indexOf('製造番号');
+  var mfgColumn = sheet.getRange(1, mfgCol + 1, lastRow, 1).getValues();
+  lap('⑤製造番号列の読み取り(' + mfgColumn.length + 'セル)');
+  var hitRows = [];
+  for (var r = 1; r < mfgColumn.length; r++) {
+    if (mfgColumn[r][0].toString().trim() === mfgNo) hitRows.push(r + 1);
+  }
+  lap('⑥一致行の探索(' + hitRows.length + '行一致)');
+  var got = 0;
+  hitRows.forEach(function (rowNo) { got += sheet.getRange(rowNo, 1, 1, lastCol).getValues().length; });
+  lap('⑦一致行の個別読み取り(' + got + '行)');
+  Logger.log(lines.join('\n'));
+}
+
+/**
+ * 【診断用・手動実行・2026-12-26】製造番号列(約8.4万セル)を`getValues`で読むと約19秒かかると判明したため、
+ * 代わりに採用したTextFinder(検索をシート側で行う、実測0.2秒)の所要時間と一致行を確認する(書き込みなし)。
+ * (比較したSheets APIは0.9秒で、TextFinderより遅く追加設定も要るため不採用)
+ */
+function debugTimeLookupAlternatives() {
+  var mfgNo = 'H260800003';
+  var lines = [];
+  var sheet = SpreadsheetApp.openById(PROGRESS_SS_ID).getSheetByName(PROGRESS_SHEET_NAME);
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var mfgCol = header.indexOf('製造番号');
+
+  var t = Date.now();
+  var found = sheet.getRange(1, mfgCol + 1, lastRow, 1).createTextFinder(mfgNo).matchEntireCell(true).findAll();
+  var rowsA = found.map(function (range) { return range.getRow(); });
+  lines.push('①TextFinder: ' + ((Date.now() - t) / 1000).toFixed(2) + '秒 → 一致行: ' + rowsA.join(','));
+
+  Logger.log(lines.join('\n'));
 }
 
 /**
