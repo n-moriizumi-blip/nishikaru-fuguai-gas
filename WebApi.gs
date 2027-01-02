@@ -60,7 +60,15 @@ function doGet(e) {
     return jsonOutput_(getMasters_());
   }
   if (mode === 'dashboard') {
-    return jsonOutput_(buildDashboardData_());
+    // year=2026 のように年度を指定すると、その年度のファイルの集計を返す(省略時は今の年度。QMSポータルの品質不良ダッシュボードが使う、2027-01-02追加)
+    try {
+      return jsonOutput_(buildDashboardData_(Number(e.parameter.year) || 0));
+    } catch (err) {
+      return jsonOutput_({ error: String((err && err.message) || err) });
+    }
+  }
+  if (mode === 'years') {
+    return jsonOutput_(listFiscalYears_()); // 台帳ファイルがある年度の一覧(新しい順)
   }
   return jsonOutput_({ error: 'unknown mode: ' + mode });
 }
@@ -692,8 +700,8 @@ function updateDefectRecord_(body, verifiedName) {
  * buildItemSummarySheet_ / buildMonthlySummarySheet_ / buildClaimSummarySheet_ と対応させること
  * (ずれると集計が崩れる)。
  */
-function buildDashboardData_() {
-  var ss = getCurrentYearSpreadsheet_(); // 年度自動ロールオーバー対応(SetupSpreadsheet.gs参照、同一GASプロジェクト内で共有)
+function buildDashboardData_(fiscalYear) {
+  var ss = resolveDashboardSpreadsheet_(fiscalYear); // 年度の指定が無ければ今の年度(年度自動ロールオーバー対応、SetupSpreadsheet.gs参照)
 
   // --- 月次サマリー: 月別 個数・件数・金額(KP・差し戻し)、KP/差し戻しの年計個数 ---
   // 【2026-08-19改訂】差し戻しでも単価を入力するようになり「差し戻し 不良金額」行(8行目)が
@@ -853,8 +861,46 @@ function buildDashboardData_() {
     claimMonthly: claimMonthly,
     claimByWorker: topN(kakoshaCount, 8),
     claimByInspector: topN(kensainCount, 8),
+    fiscalYear: fiscalYear || getCurrentFiscalYear_(),
     updatedAt: new Date().toISOString()
   };
+}
+
+/**
+ * 年度を指定してダッシュボード用のスプレッドシートを取る(2027-01-02新設)。
+ * 今の年度(または指定なし)は従来どおり getCurrentYearSpreadsheet_(無ければ自動作成)。
+ * それ以外の年度は「探すだけ」で、無ければエラーにする(過去・未来の年度のファイルを勝手に作らない)。
+ */
+function resolveDashboardSpreadsheet_(fiscalYear) {
+  if (!fiscalYear || fiscalYear === getCurrentFiscalYear_()) return getCurrentYearSpreadsheet_();
+  var it = DriveApp.getFolderById(SPREADSHEET_PARENT_FOLDER_ID).getFilesByName(SPREADSHEET_NAME_PREFIX + fiscalYear + '年度');
+  if (!it.hasNext()) throw new Error(fiscalYear + '年度のスプレッドシートが見つかりません');
+  return SpreadsheetApp.open(it.next());
+}
+
+/** 台帳ファイル(「客先クレーム(CC)・社内不良(KP)管理台帳 〇〇年度」)があり、集計できる(「月次サマリー」がある)年度の一覧を、新しい順で返す(2027-01-02新設) */
+function listFiscalYears_() {
+  var years = {};
+  var re = /(\d{4})年度$/;
+  var it = DriveApp.getFolderById(SPREADSHEET_PARENT_FOLDER_ID).searchFiles("title contains '客先クレーム(CC)・社内不良(KP)管理台帳' and trashed = false");
+  while (it.hasNext()) {
+    var f = it.next();
+    var m = re.exec(f.getName());
+    if (!m || f.getName().indexOf(SPREADSHEET_NAME_PREFIX) !== 0) continue;
+    // 旧システム形式のファイル(2025年度など、「月次サマリー」が無いもの)は集計できないので、一覧に載せない
+    try { if (!SpreadsheetApp.open(f).getSheetByName('月次サマリー')) continue; } catch (err) { continue; }
+    years[m[1]] = true;
+  }
+  var list = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
+  return { years: list, current: getCurrentFiscalYear_() };
+}
+
+/** 【確認用・手動実行】年度の一覧と、年度指定の集計が動くかを確かめる(何も書き換えない) */
+function debugListFiscalYears() {
+  var r = listFiscalYears_();
+  Logger.log('年度の一覧: ' + JSON.stringify(r));
+  var d = buildDashboardData_(r.current);
+  Logger.log(r.current + '年度の集計: months=' + d.months.length + ' fiscalYear=' + d.fiscalYear + ' 12月の不良個数=' + d.monthlyQty[6]);
 }
 
 /**
